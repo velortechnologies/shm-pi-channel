@@ -73,9 +73,9 @@ metadata updates but cannot redeliver a message consumed by a dead reader.
   dead owners may scan all slots and make syscalls even on async or `try_*`
   paths. PID reuse may delay recovery. No hard real-time guarantees.
 
-## Latency on Ki Lenovo
+## Latency benchmarks
 
-Core i5-12500T, Tempori RT, CPUs 8 → 10, SCHED_FIFO 40, SMT siblings offline.
+x86_64 (i5-12500T), Linux RT, CPUs 8 → 10, SCHED_FIFO 40, SMT siblings offline.
 End-to-end latency in **µs**, one message in flight, 120,000 samples per case.
 
 | Payload | Zero-copy p50 | p99 | Receiver copy p50 | p99 |
@@ -93,10 +93,10 @@ payload read. Separate `u64` send/recv: **7.004 µs p50, 7.211 µs p99**.
 
 Run `cargo test --release --locked` with normal nice priority and visible
 child tasks in `/proc`. The ignored worker is a subprocess fixture.
-Release tests passed on x86_64 Linux and Jetson Orin NX (AArch64,
-5.15.148-tegra, statically linked glibc).
+Release tests passed on x86_64 Linux and AArch64 Linux
+(5.15.148-tegra, statically linked glibc).
 
-On that Jetson, [stress500](examples/stress500.rs) ran 500 producers × 100
+On AArch64, [stress500](examples/stress500.rs) ran 500 producers × 100
 messages and 500 consumers. Two consumers timed out without retries. With
 `RETRY=1`, one timeout recovered: 50,000 unique IDs, no gaps or duplicates,
 and all 1,024 slots reusable. This is a saturation test, not a latency bound.

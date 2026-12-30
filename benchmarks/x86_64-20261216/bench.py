@@ -32,7 +32,7 @@ def run(i,m,w,n,folder):
  rows=[list(map(int,x.split(','))) for x in fn.read_text().splitlines()]
  assert len(rows)==n and all(a>=b>0 for a,b in rows)
  print(i,m,'p50 ns',*[statistics.median(c) for c in zip(*rows)],flush=True)
-folder=P('/dev/shm')/('ki-shm-HLoEu8-'+sys.argv[1]);folder.mkdir(mode=0o700)
+folder=P('/dev/shm')/('shm-pi-bench-'+sys.argv[1]);folder.mkdir(mode=0o700)
 smoke=sys.argv[1].startswith('smoke')
 restore=[]
 try:
