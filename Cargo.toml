@@ -1,6 +1,6 @@
 [package]
 name = "shm-pi-channel"
-version = "0.0.4"
+version = "0.1.0"
 edition = "2024"
 authors = ["Kira Velor <ki@velortechnologies.com>"]
 description = "Bounded shared-memory MPMC channels for Linux with priority inheritance, zero-copy slots and optional io_uring async support"
