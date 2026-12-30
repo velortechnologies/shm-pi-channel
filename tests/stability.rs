@@ -31,7 +31,7 @@ fn worker() -> io::Result<()> {
         return Ok(());
     };
     let k: usize = id.parse().unwrap();
-    let (tx, rx) = unsafe { channel::bounded::<[u64; 2]>(Mode::Connect, "queue", CAP)? };
+    let (tx, rx) = unsafe { channel::bounded::<[u64; 2]>(Mode::Open, "queue", CAP)? };
     fs::write(format!("ready/{k}"), [])?;
     wait_for(|| Path::new("go").exists());
     if k < N {
@@ -91,7 +91,7 @@ fn stability() -> io::Result<()> {
     let mut run = Run(Vec::new(), dir.clone());
     fs::create_dir(dir.join("ready"))?;
     let path = dir.join("queue");
-    drop(unsafe { channel::bounded::<[u64; 2]>(Mode::Main, &path, CAP)? });
+    drop(unsafe { channel::bounded::<[u64; 2]>(Mode::Create, &path, CAP)? });
     for k in 0..2 * N {
         run.0.push(
             Command::new(env::current_exe()?)
@@ -103,7 +103,7 @@ fn stability() -> io::Result<()> {
         );
     }
     wait_for(|| fs::read_dir(dir.join("ready")).unwrap().count() == 2 * N);
-    let (tx, rx) = unsafe { channel::bounded::<[u64; 2]>(Mode::Connect, &path, CAP)? };
+    let (tx, rx) = unsafe { channel::bounded::<[u64; 2]>(Mode::Open, &path, CAP)? };
     let start = Instant::now();
     let deadline = start + RUN + Duration::from_secs(20);
     fs::write(dir.join("go"), [])?;

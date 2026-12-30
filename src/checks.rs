@@ -67,6 +67,11 @@ fn worker() {
         return;
     };
     let op = env::var("PROBE_OP").unwrap();
+    if op == "race" || op == "restart" {
+        let (tx, _) = unsafe { channel::bounded::<u64>(Mode::OpenOrCreate, &path, 7).unwrap() };
+        tx.send(u64::from(std::process::id())).unwrap();
+        return;
+    }
     if op == "creator" {
         let (tx, _) = unsafe { channel::bounded::<u64>(Mode::Main, &path, 7).unwrap() };
         tx.send(77).unwrap();
@@ -401,4 +406,89 @@ async fn async_slots() {
     drop(b);
     tx.send([0; 1024]).await.unwrap();
     assert_eq!(copy[50], 44);
+}
+
+pub(super) fn before_setup() {
+    if env::var("PROBE_OP").as_deref() == Ok("race") {
+        stop();
+    }
+}
+
+#[test]
+fn crash_before_publication() {
+    let p = Temp::new();
+    let victim = frozen(&p, "race");
+    assert!(!p.0.try_exists().unwrap());
+    drop(victim);
+    assert!(!p.0.try_exists().unwrap());
+    let (tx, rx) = unsafe { channel::bounded::<u64>(Mode::OpenOrCreate, &p.0, 7).unwrap() };
+    tx.send(1).unwrap();
+    assert_eq!(rx.recv().unwrap(), 1);
+}
+
+#[test]
+fn concurrent_creators_share_one_queue() {
+    let p = Temp::new();
+    let mut peers: Vec<_> = (0..4).map(|_| frozen(&p, "race")).collect();
+    assert!(!p.0.try_exists().unwrap());
+    let mut ids = Vec::new();
+    for peer in &peers {
+        ids.push(u64::from(peer.0.id()));
+        assert_eq!(unsafe { libc::kill(peer.0.id() as i32, libc::SIGCONT) }, 0);
+    }
+    for peer in &mut peers {
+        until(|| peer.0.try_wait().unwrap().is_some());
+        assert!(peer.0.wait().unwrap().success());
+    }
+    let (_, rx) = unsafe { channel::bounded::<u64>(Mode::Open, &p.0, 7).unwrap() };
+    let mut got: Vec<_> = (0..4).map(|_| rx.try_recv().unwrap()).collect();
+    ids.sort_unstable();
+    got.sort_unstable();
+    assert_eq!(got, ids);
+}
+
+#[tokio::test]
+async fn restart_preserves_pending_messages() {
+    let p = Temp::new();
+    let first = p.start("restart");
+    let id = first.id();
+    done(first);
+    let ino = fs::metadata(&p.0).unwrap().ino();
+    let (_, rx) = unsafe { channel_async::bounded::<u64>(Mode::OpenOrCreate, &p.0, 7).unwrap() };
+    let second = p.start("restart");
+    let next = second.id();
+    done(second);
+    assert_eq!(ino, fs::metadata(&p.0).unwrap().ino());
+    assert_eq!(rx.recv().await.unwrap(), u64::from(id));
+    assert_eq!(rx.recv().await.unwrap(), u64::from(next));
+}
+
+#[test]
+fn open_modes_never_reset_existing_files() {
+    let p = Temp::new();
+    unsafe {
+        assert_eq!(
+            channel::bounded::<u64>(Mode::Open, &p.0, 7)
+                .err()
+                .unwrap()
+                .kind(),
+            ErrorKind::NotFound
+        );
+        let (tx, rx) = channel::bounded::<u64>(Mode::Create, &p.0, 7).unwrap();
+        tx.send(42).unwrap();
+        assert_eq!(
+            channel::bounded::<u64>(Mode::Create, &p.0, 7)
+                .err()
+                .unwrap()
+                .kind(),
+            ErrorKind::AlreadyExists
+        );
+        assert!(channel::bounded::<f64>(Mode::OpenOrCreate, &p.0, 7).is_err());
+        assert!(channel::bounded::<u64>(Mode::OpenOrCreate, &p.0, 8).is_err());
+        assert_eq!(rx.recv().unwrap(), 42);
+    }
+    let other = Temp::new();
+    fs::write(&other.0, b"not a queue").unwrap();
+    assert!(unsafe { channel::bounded::<u64>(Mode::OpenOrCreate, &other.0, 7) }.is_err());
+    assert_eq!(fs::read(&other.0).unwrap(), b"not a queue");
 }

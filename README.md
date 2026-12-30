@@ -19,9 +19,9 @@ fn main() -> std::io::Result<()> {
     let dir = format!("/dev/shm/shm-pi-{}-demo", std::process::id());
     std::fs::DirBuilder::new().mode(0o700).create(&dir)?;
     let path = format!("{dir}/events");
-    let (tx, _) = unsafe { channel::bounded::<u64>(Mode::Main, &path, 64)? };
+    let (tx, _) = unsafe { channel::bounded::<u64>(Mode::OpenOrCreate, &path, 64)? };
     // A second process can open the same path, type and capacity.
-    let (_, rx) = unsafe { channel::bounded::<u64>(Mode::Connect, &path, 64)? };
+    let (_, rx) = unsafe { channel::bounded::<u64>(Mode::Open, &path, 64)? };
     tx.send(42)?;
     assert_eq!(rx.recv()?, 42);
     drop((tx, rx));
@@ -29,8 +29,18 @@ fn main() -> std::io::Result<()> {
 }
 ```
 
-`Main` creates exclusively. There is no disconnect notification or automatic
-unlink. Remove the file only after all peers exit, including after failed setup.
+Any peer can start first with `Mode::OpenOrCreate`. Restarting it reopens the
+same FIFO, including pending messages. Use `Mode::Create` for exclusive
+creation or `Mode::Open` to require an existing queue. The old spellings
+`Mode::Main` and `Mode::Connect` still mean create-only and open-only.
+
+Creation uses tmpfs `O_TMPFILE` and `linkat` via `/proc/self/fd`. Only ready
+queues become visible. A crash before publication leaves no named file.
+Racing creators can temporarily allocate separate buffers; the first link
+wins. Incompatible or damaged files are never reset automatically.
+There is no disconnect notification or automatic unlink. Remove the file
+only after all peers exit.
+
 Use `channel_async::bounded` for Tokio (time enabled). Endpoints are cloneable;
 send/receive default to 5 seconds. Use `*_timeout` or `try_*` for explicit
 deadlines or immediate attempts (contention can return `WouldBlock`).
@@ -45,7 +55,7 @@ fn main() -> std::io::Result<()> {
     let dir = format!("/dev/shm/shm-pi-{}-loan", std::process::id());
     std::fs::DirBuilder::new().mode(0o700).create(&dir)?;
     let path = format!("{dir}/events");
-    let (tx, rx) = unsafe { channel::bounded::<u64>(Mode::Main, &path, 64)? };
+    let (tx, rx) = unsafe { channel::bounded::<u64>(Mode::OpenOrCreate, &path, 64)? };
     let mut slot = tx.loan()?;
     *slot = 42;                 // initialize every field; slots are reused
     slot.commit()?;

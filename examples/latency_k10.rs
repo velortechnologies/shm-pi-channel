@@ -85,7 +85,7 @@ impl Payload for Block {
     }
 }
 fn run<T: Payload>(sender: bool, copy: bool, warm: u64, count: u64) {
-    let mode = if sender { Mode::Main } else { Mode::Connect };
+    let mode = if sender { Mode::Create } else { Mode::Open };
     let (tx, rx) = unsafe { channel::bounded::<T>(mode, "data", 8).unwrap() };
     let (ack, confirm) = unsafe { channel::bounded::<u64>(mode, "ack", 2).unwrap() };
     let mut dst = vec![0u64; N / 8];

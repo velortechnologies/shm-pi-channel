@@ -39,7 +39,7 @@ fn main() -> Result<()> {
     let a: Vec<_> = env::args().collect();
     let n: usize = a[1].parse().unwrap();
     assert!((1..=10000).contains(&n));
-    let connect = || unsafe { channel::bounded::<[u64; 2]>(Mode::Connect, "queue", CAP) };
+    let connect = || unsafe { channel::bounded::<[u64; 2]>(Mode::Open, "queue", CAP) };
     if a.len() == 3 {
         let k: usize = a[2].parse().unwrap();
         let (tx, rx) = connect()?;
@@ -66,7 +66,7 @@ fn main() -> Result<()> {
     }
     fs::create_dir("ready")?;
     fs::create_dir("ids")?;
-    drop(unsafe { channel::bounded::<[u64; 2]>(Mode::Main, "queue", CAP)? });
+    drop(unsafe { channel::bounded::<[u64; 2]>(Mode::Create, "queue", CAP)? });
     let exe = env::current_exe()?;
     let mut children = Vec::new();
     for k in 0..P * 2 {

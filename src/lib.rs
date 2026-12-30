@@ -9,9 +9,11 @@ use pi::{MS, now};
 pub use schema::{__mix, ShmData};
 pub use shm_pi_derive::ShmData;
 use std::{
+    ffi::CString,
     fs::{self, OpenOptions},
     io::{Error, ErrorKind, Result},
     mem::size_of,
+    os::unix::ffi::OsStrExt,
     os::{
         fd::AsRawFd,
         unix::fs::{MetadataExt, OpenOptionsExt},
@@ -27,12 +29,43 @@ use std::{
 const MAGIC: u32 = 0x5049_0003;
 const DEFAULT: Duration = Duration::from_secs(5);
 /// Select whether to create a queue or attach to one.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
-    /// Create a new backing file, failing if it already exists.
-    Main,
-    /// Open an existing queue with matching capacity and message schema.
-    Connect,
+    /// Create exclusively. An existing name returns `AlreadyExists`.
+    Create,
+    /// Attach to a compatible queue. A missing name returns `NotFound`.
+    Open,
+    /// Attach if present, otherwise atomically publish a new queue.
+    OpenOrCreate,
+}
+impl Mode {
+    /// Legacy spelling of [`Mode::Create`].
+    #[allow(non_upper_case_globals)]
+    pub const Main: Self = Self::Create;
+    /// Legacy spelling of [`Mode::Open`].
+    #[allow(non_upper_case_globals)]
+    pub const Connect: Self = Self::Open;
+}
+
+// Publish a fully initialized O_TMPFILE without replacing an existing entry.
+// Following the procfs descriptor link avoids requiring CAP_DAC_READ_SEARCH.
+fn publish_file(file: &fs::File, path: &Path) -> Result<()> {
+    let source = CString::new(format!("/proc/self/fd/{}", file.as_raw_fd()))?;
+    let dest = CString::new(path.as_os_str().as_bytes())?;
+    // SAFETY: both C strings and the descriptor stay live throughout linkat.
+    if unsafe {
+        libc::linkat(
+            libc::AT_FDCWD,
+            source.as_ptr(),
+            libc::AT_FDCWD,
+            dest.as_ptr(),
+            libc::AT_SYMLINK_FOLLOW,
+        )
+    } != 0
+    {
+        return Err(Error::last_os_error());
+    }
+    Ok(())
 }
 #[repr(C, align(64))]
 struct Header {
@@ -89,14 +122,45 @@ impl<T: ShmData> Queue<T> {
             .filter(|n| *n <= isize::MAX as usize)
             .ok_or_else(invalid)?;
         let ns = fs::metadata("/proc/thread-self/ns/pid")?.ino();
-        let create = matches!(mode, Mode::Main);
-        let f = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW)
-            .create_new(create)
-            .open(path)?;
+        let existing = || {
+            OpenOptions::new()
+                .read(true)
+                .write(true)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+                .open(path)
+        };
+        let file = match mode {
+            Mode::Open => Some(existing()?),
+            Mode::Create => {
+                match fs::symlink_metadata(path) {
+                    Ok(_) => return Err(ErrorKind::AlreadyExists.into()),
+                    Err(e) if e.kind() == ErrorKind::NotFound => (),
+                    Err(e) => return Err(e),
+                }
+                None
+            }
+            Mode::OpenOrCreate => match existing() {
+                Ok(f) => Some(f),
+                Err(e) if e.kind() == ErrorKind::NotFound => None,
+                Err(e) => return Err(e),
+            },
+        };
+        let create = file.is_none();
+        let f = match file {
+            Some(f) => f,
+            None => {
+                let parent = path
+                    .parent()
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .unwrap_or(Path::new("."));
+                OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .mode(0o600)
+                    .custom_flags(libc::O_TMPFILE)
+                    .open(parent)?
+            }
+        };
         if create {
             let rc = unsafe { libc::posix_fallocate(f.as_raw_fd(), 0, len as i64) };
             if rc != 0 {
@@ -133,8 +197,19 @@ impl<T: ShmData> Queue<T> {
             h.tag.store(T::SCHEMA_ID, Relaxed);
             h.capacity.store(cap, Relaxed);
             h.width.store(width, Relaxed);
+            #[cfg(test)]
+            checks::before_setup();
             q.setup();
             h.ready.store(MAGIC, Release);
+            if let Err(e) = publish_file(&f, path) {
+                if mode != Mode::OpenOrCreate || e.kind() != ErrorKind::AlreadyExists {
+                    return Err(e);
+                }
+                // A concurrent creator won. Release our temporary storage first.
+                drop(q);
+                drop(f);
+                return Self::open(Mode::Open, path, cap);
+            }
         } else if h.ready.load(Acquire) != MAGIC
             || h.ns.load(Relaxed) != ns
             || h.tag.load(Relaxed) != T::SCHEMA_ID
