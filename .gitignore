@@ -1,0 +1,6 @@
+/target/
+/SHA256SUMS
+/run.log
+/benchmarks/*/*
+!/benchmarks/*/summary.txt
+!/benchmarks/*/*.py

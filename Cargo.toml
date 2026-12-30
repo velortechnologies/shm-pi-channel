@@ -1,0 +1,25 @@
+[package]
+name = "shm-pi-channel"
+version = "0.0.3"
+edition = "2024"
+authors = ["Kira Velor <ki@velortechnologies.com>"]
+description = "Bounded shared-memory MPMC channels for Linux with priority inheritance, zero-copy slots and Tokio support"
+license = "MIT"
+repository = "https://github.com/velortechnologies/shm-pi-channel"
+keywords = ["ipc", "shared-memory", "mpmc", "futex", "tokio"]
+categories = ["concurrency", "asynchronous", "os::linux-apis"]
+publish = false
+
+[dependencies]
+libc = "0.2"
+bytemuck = { version = "1", features = ["derive", "min_const_generics"] }
+shm-pi-derive = { version = "0.0.1", path = "derive" }
+tokio = { version = "1", features = ["rt", "time"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt", "time", "macros"] }
+
+[profile.release]
+strip = true
+lto = true
+codegen-units = 1

@@ -1,0 +1,401 @@
+use super::*;
+use std::{
+    env,
+    path::PathBuf,
+    process::{Child, Command},
+    thread,
+    time::Instant,
+};
+
+const SHORT: Duration = Duration::from_millis(100);
+struct Temp(PathBuf);
+impl Temp {
+    fn new() -> Self {
+        Self(format!("/dev/shm/shm-pi-{}-{}", std::process::id(), now()).into())
+    }
+    fn main(&self) -> (channel::Sender<u64>, channel::Receiver<u64>) {
+        unsafe { channel::bounded(Mode::Main, &self.0, 7).unwrap() }
+    }
+    fn start(&self, op: &str) -> Child {
+        Command::new(env::current_exe().unwrap())
+            .args(["--ignored", "--exact", "checks::worker", "--test-threads=1"])
+            .env("PROBE_PATH", &self.0)
+            .env("PROBE_OP", op)
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap()
+    }
+}
+impl Drop for Temp {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+fn until(mut f: impl FnMut() -> bool) {
+    let t = Instant::now();
+    while !f() {
+        assert!(t.elapsed() < Duration::from_secs(3));
+        thread::sleep(Duration::from_millis(2))
+    }
+}
+fn done(mut c: Child) {
+    until(|| c.try_wait().unwrap().is_some());
+    assert!(c.wait().unwrap().success())
+}
+struct Victim(Child);
+impl Drop for Victim {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+fn frozen(p: &Temp, op: &str) -> Victim {
+    let v = Victim(p.start(op));
+    let path = format!("/proc/{}/status", v.0.id());
+    until(|| fs::read_to_string(&path).unwrap().contains("State:\tT"));
+    v
+}
+fn stop() {
+    unsafe {
+        libc::raise(libc::SIGSTOP);
+    }
+}
+#[test]
+#[ignore = "subprocess fixture"]
+fn worker() {
+    let Ok(path) = env::var("PROBE_PATH") else {
+        return;
+    };
+    let op = env::var("PROBE_OP").unwrap();
+    if op == "creator" {
+        let (tx, _) = unsafe { channel::bounded::<u64>(Mode::Main, &path, 7).unwrap() };
+        tx.send(77).unwrap();
+        stop();
+        return;
+    }
+    let (tx, rx) = unsafe { channel::bounded::<u64>(Mode::Connect, &path, 7).unwrap() };
+    let q = &tx.0;
+    let h = q.h();
+    match op.as_str() {
+        "hold" | "dirty" | "commit" => {
+            assert!(unsafe { libc::nice(12) } >= 0);
+            let mut slot = if op != "hold" {
+                Some(tx.loan().unwrap())
+            } else {
+                None
+            };
+            if let Some(l) = &mut slot {
+                **l = 123;
+            }
+            pi::locked(&h.lock, Some(now() + 500 * MS), || {
+                if op == "commit" {
+                    q.append(true, 0);
+                }
+                stop();
+            })
+            .unwrap()
+        }
+        "reader" => {
+            let item = rx.borrow().unwrap();
+            assert_eq!(*item, 123);
+            stop()
+        }
+        "journal" => {
+            let mut item = tx.loan().unwrap();
+            *item = 88;
+            pi::locked(&h.lock, Some(now() + 500 * MS), || {
+                q.stage_test();
+                stop()
+            })
+            .unwrap()
+        }
+        "wait" => {
+            assert_eq!(rx.recv().unwrap(), 123);
+        }
+        "send" => tx.send(1).unwrap(),
+        "async-in" | "async-out" => {
+            let (a, b) = unsafe { channel_async::bounded::<u64>(Mode::Connect, &path, 7).unwrap() };
+            tokio::runtime::Builder::new_current_thread()
+                .enable_time()
+                .build()
+                .unwrap()
+                .block_on(async {
+                    for i in 0..1000 {
+                        if op == "async-in" {
+                            assert_eq!(b.recv().await.unwrap(), i)
+                        } else {
+                            a.send(i).await.unwrap()
+                        }
+                    }
+                });
+        }
+        s if s.starts_with('p') => {
+            let base = s[1..].parse::<u64>().unwrap() * 1000;
+            for i in 0..1000 {
+                tx.send(base + i).unwrap()
+            }
+        }
+        "consumer" => {
+            let ids: Vec<u64> = (0..2000).map(|_| rx.recv().unwrap()).collect();
+            fs::write(
+                format!("{path}.{}", std::process::id()),
+                bytemuck::cast_slice::<u64, u8>(&ids),
+            )
+            .unwrap();
+        }
+        _ => panic!(),
+    }
+}
+#[test]
+fn sync_to_async() {
+    let p = Temp::new();
+    let (tx, _) = p.main();
+    let c = p.start("async-in");
+    for i in 0..1000 {
+        tx.send(i).unwrap()
+    }
+    done(c)
+}
+#[test]
+fn async_to_sync() {
+    let p = Temp::new();
+    let (_, rx) = p.main();
+    let c = p.start("async-out");
+    for i in 0..1000 {
+        assert_eq!(rx.recv().unwrap(), i)
+    }
+    done(c)
+}
+#[test]
+fn creator_gone() {
+    let p = Temp::new();
+    drop(frozen(&p, "creator"));
+    let (_, rx) = unsafe { channel::bounded::<u64>(Mode::Connect, &p.0, 7).unwrap() };
+    assert_eq!(rx.recv().unwrap(), 77)
+}
+#[test]
+fn death_without_contenders() {
+    for op in ["hold", "dirty", "commit"] {
+        let p = Temp::new();
+        let (tx, rx) = p.main();
+        drop(frozen(&p, op));
+        if op == "commit" {
+            assert_eq!(rx.recv_timeout(SHORT).unwrap(), 123)
+        }
+        tx.send_timeout(42, SHORT).unwrap();
+        assert_eq!(rx.recv_timeout(SHORT).unwrap(), 42);
+    }
+}
+#[test]
+fn stalled_owner() {
+    let p = Temp::new();
+    let (tx, rx) = p.main();
+    let holder = frozen(&p, "hold");
+    assert_eq!(tx.try_send(7).unwrap_err().kind(), ErrorKind::WouldBlock);
+    assert_eq!(
+        rx.recv_timeout(SHORT).unwrap_err().kind(),
+        ErrorKind::TimedOut
+    );
+    drop(holder);
+    tx.send(1).unwrap()
+}
+fn prio(tid: u32) -> i32 {
+    fs::read_to_string(format!("/proc/{tid}/stat"))
+        .unwrap()
+        .rsplit_once(')')
+        .unwrap()
+        .1
+        .split_whitespace()
+        .nth(15)
+        .unwrap()
+        .parse()
+        .unwrap()
+}
+#[test]
+fn priority_inheritance() {
+    let p = Temp::new();
+    let (tx, rx) = p.main();
+    let holder = frozen(&p, "hold");
+    let tid = tx.0.h().lock.load(Acquire) & 0x3fffffff;
+    let before = prio(tid);
+    let c = p.start("send");
+    until(|| prio(tid) < before);
+    println!("owner effective priority field: {before} -> {}", prio(tid));
+    drop(holder);
+    done(c);
+    assert_eq!(rx.recv().unwrap(), 1)
+}
+#[test]
+fn mpmc() {
+    let p = Temp::new();
+    let _ch = p.main();
+    let consumers = [p.start("consumer"), p.start("consumer")];
+    for c in ["p0", "p1", "p2", "p3"].map(|op| p.start(op)) {
+        done(c)
+    }
+    let mut ids = Vec::new();
+    for c in consumers {
+        let path = format!("{}.{}", p.0.display(), c.id());
+        done(c);
+        let bytes = fs::read(&path).unwrap();
+        fs::remove_file(path).unwrap();
+        ids.extend(
+            bytes
+                .chunks_exact(8)
+                .map(|x| u64::from_ne_bytes(x.try_into().unwrap())),
+        );
+    }
+    ids.sort_unstable();
+    assert!(ids.into_iter().eq(0..4000));
+}
+#[test]
+fn async_both() {
+    let p = Temp::new();
+    let _ch = p.main();
+    let c = p.start("async-in");
+    done(p.start("async-out"));
+    done(c);
+}
+#[test]
+fn killed_receiver() {
+    let p = Temp::new();
+    let (tx, rx) = p.main();
+    let victim = Victim(p.start("wait"));
+    let tasks = format!("/proc/{}/task", victim.0.id());
+    until(|| {
+        fs::read_dir(&tasks).unwrap().flatten().any(|e| {
+            let s = fs::read_to_string(e.path().join("syscall")).unwrap_or_default();
+            let mut fields = s.split_whitespace();
+            fields.next() == Some(libc::SYS_futex.to_string().as_str())
+                && fields.nth(1) == Some("0x9")
+        })
+    });
+    drop(victim);
+    tx.send(33).unwrap();
+    assert_eq!(rx.recv().unwrap(), 33)
+}
+#[test]
+fn capacity_and_abi() {
+    let p = Temp::new();
+    let (tx, rx) = p.main();
+    unsafe {
+        assert!(channel::bounded::<u64>(Mode::Main, &p.0, 7).is_err());
+        assert!(channel::bounded::<f64>(Mode::Connect, &p.0, 7).is_err());
+        assert!(channel::bounded::<u32>(Mode::Connect, &p.0, 14).is_err());
+    }
+    assert_eq!(rx.try_recv().unwrap_err().kind(), ErrorKind::WouldBlock);
+    for i in 0..7 {
+        tx.try_send(i).unwrap()
+    }
+    assert_eq!(tx.try_send(9).unwrap_err().kind(), ErrorKind::WouldBlock);
+    assert_eq!(
+        tx.send_timeout(9, SHORT).unwrap_err().kind(),
+        ErrorKind::TimedOut
+    );
+    for i in 0..7 {
+        assert_eq!(rx.try_recv().unwrap(), i)
+    }
+}
+#[tokio::test]
+async fn cancel_both() {
+    let p = Temp::new();
+    let (s, r) = p.main();
+    let (tx, rx) = unsafe { channel_async::bounded::<u64>(Mode::Connect, &p.0, 7).unwrap() };
+    assert!(tokio::time::timeout(SHORT, rx.recv()).await.is_err());
+    for i in 0..7 {
+        s.send(i).unwrap()
+    }
+    assert!(tokio::time::timeout(SHORT, tx.send(9)).await.is_err());
+    for i in 0..7 {
+        assert_eq!(r.recv().unwrap(), i)
+    }
+    tokio::time::sleep(SHORT).await;
+    assert_eq!(r.try_recv().unwrap_err().kind(), ErrorKind::WouldBlock);
+}
+#[test]
+fn held_slot() {
+    let p = Temp::new();
+    let (tx, rx) = unsafe { channel::bounded::<u64>(Mode::Main, &p.0, 2).unwrap() };
+    let mut l = tx.loan().unwrap();
+    *l = 11;
+    let addr = (&*l) as *const u64;
+    l.commit().unwrap();
+    let b = rx.borrow().unwrap();
+    assert_eq!(&*b as *const u64, addr);
+    for i in 0..10_000 {
+        tx.send(i).unwrap();
+        assert_eq!(rx.recv().unwrap(), i);
+    }
+    assert_eq!(*b, 11);
+    drop(b);
+    tx.send(1).unwrap();
+    tx.send(2).unwrap()
+}
+#[test]
+fn order_and_abort() {
+    let p = Temp::new();
+    let (tx, rx) = p.main();
+    let mut a = tx.loan().unwrap();
+    *a = 1;
+    let mut b = tx.loan().unwrap();
+    *b = 2;
+    drop(tx.loan().unwrap());
+    b.commit().unwrap();
+    a.commit().unwrap();
+    let first = rx.borrow().unwrap();
+    assert_eq!(*first, 2);
+    assert_eq!(rx.recv().unwrap(), 1);
+    assert!(rx.try_recv().is_err());
+    drop(first);
+    for i in 0..7 {
+        tx.try_send(i).unwrap()
+    }
+}
+#[test]
+fn dead_guards() {
+    for op in ["reader", "dirty", "journal"] {
+        let p = Temp::new();
+        let (tx, rx) = p.main();
+        if op == "reader" {
+            tx.send(123).unwrap()
+        }
+        drop(frozen(&p, op));
+        if op == "journal" {
+            assert_eq!(rx.recv_timeout(SHORT).unwrap(), 88)
+        }
+        for i in 0..7 {
+            tx.send_timeout(i, SHORT).unwrap()
+        }
+        for i in 0..7 {
+            assert_eq!(rx.recv().unwrap(), i)
+        }
+    }
+}
+#[test]
+fn stalled_drop() {
+    let p = Temp::new();
+    let (tx, rx) = p.main();
+    tx.send(33).unwrap();
+    let item = rx.borrow().unwrap();
+    let v = frozen(&p, "hold");
+    drop(item);
+    drop(v);
+    for i in 0..7 {
+        tx.send_timeout(i, SHORT).unwrap()
+    }
+}
+#[tokio::test]
+async fn async_slots() {
+    let p = Temp::new();
+    let (tx, rx) = unsafe { channel_async::bounded::<[u64; 1024]>(Mode::Main, &p.0, 1).unwrap() };
+    let mut l = tx.loan().await.unwrap();
+    l.fill(44);
+    l.commit_async().await.unwrap();
+    let b = rx.borrow().await.unwrap();
+    assert_eq!(b[50], 44);
+    assert!(tx.loan_timeout(SHORT).await.is_err());
+    let copy = (*b).to_owned();
+    drop(b);
+    tx.send([0; 1024]).await.unwrap();
+    assert_eq!(copy[50], 44);
+}

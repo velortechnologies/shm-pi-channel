@@ -1,0 +1,18 @@
+[package]
+name = "shm-pi-derive"
+version = "0.0.1"
+edition = "2024"
+authors = ["Kira Velor <ki@velortechnologies.com>"]
+description = "Derive ShmData for fixed-layout message types used by shm-pi-channel"
+license = "MIT"
+repository = "https://github.com/velortechnologies/shm-pi-channel"
+keywords = ["ipc", "shared-memory", "derive"]
+categories = ["development-tools::procedural-macro-helpers"]
+publish = false
+
+[lib]
+proc-macro = true
+
+[dependencies]
+syn = "2"
+quote = "1"

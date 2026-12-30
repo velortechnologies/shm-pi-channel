@@ -1,0 +1,108 @@
+# shm-pi-channel
+
+Experimental bounded MPMC FIFO for Rust processes on 64-bit Linux. Sync and
+Tokio endpoints share a tmpfs queue. A priority-inheritance (PI) futex protects
+queue metadata; zero-copy guards hold a slot, not the lock.
+
+## Quick start
+
+```rust
+use shm_pi_channel::{Mode, channel};
+
+fn main() -> std::io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    let dir = format!("/dev/shm/shm-pi-{}-demo", std::process::id());
+    std::fs::DirBuilder::new().mode(0o700).create(&dir)?;
+    let path = format!("{dir}/events");
+    let (tx, _) = unsafe { channel::bounded::<u64>(Mode::Main, &path, 64)? };
+    // A second process can open the same path, type and capacity.
+    let (_, rx) = unsafe { channel::bounded::<u64>(Mode::Connect, &path, 64)? };
+    tx.send(42)?;
+    assert_eq!(rx.recv()?, 42);
+    drop((tx, rx));
+    std::fs::remove_dir_all(dir)
+}
+```
+
+`Main` creates exclusively. There is no disconnect notification or automatic
+unlink. Remove the file only after all peers exit, including after failed setup.
+Use `channel_async::bounded` for Tokio (time enabled). Endpoints are cloneable;
+send/receive default to 5 seconds. Use `*_timeout` or `try_*` for explicit
+deadlines or immediate attempts (contention can return `WouldBlock`).
+
+## Zero-copy
+
+```rust
+use shm_pi_channel::{Mode, channel};
+
+fn main() -> std::io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    let dir = format!("/dev/shm/shm-pi-{}-loan", std::process::id());
+    std::fs::DirBuilder::new().mode(0o700).create(&dir)?;
+    let path = format!("{dir}/events");
+    let (tx, rx) = unsafe { channel::bounded::<u64>(Mode::Main, &path, 64)? };
+    let mut slot = tx.loan()?;
+    *slot = 42;                 // initialize every field; slots are reused
+    slot.commit()?;
+    let item = rx.borrow()?;
+    assert_eq!(*item, 42);
+    drop(item);                 // return the slot
+    drop((tx, rx));
+    std::fs::remove_dir_all(dir)
+}
+```
+
+FIFO follows commit order. Dropping an unpublished loan cancels it. For Tokio
+use `loan().await?`, `commit_async().await?` and `borrow().await?`.
+A leaked guard can pin a slot until process exit. Recovery replays interrupted
+metadata updates but cannot redeliver a message consumed by a dead reader.
+
+## Safety and limits
+
+- Linux 5.14+ with `FUTEX_LOCK_PI2`, native glibc threads and `pidfd_open`.
+  Use trusted peers, one PID namespace, identical ABI and local tmpfs. Never
+  modify, replace or truncate a live mapping. EXP-005 rejects older layouts.
+- Use fixed-width scalars or arrays. For named structs derive `ShmData` and
+  bytemuck `Pod` + `Zeroable` with `#[repr(C)]`. No process-local pointers.
+  Share the type definition: names and module paths affect the schema ID.
+  This detects mismatches, not malicious input. See [schema tests](tests/schema.rs).
+- No fork/exec, signal reentry or custom robust lists while mapped. The lock
+  temporarily replaces an empty thread robust list; occupied lists return
+  `ResourceBusy`. Unrecoverable restore or unlock failures abort the process.
+- PI applies to the lock owner, not absent peers or Tokio tasks. Reclaiming
+  dead owners may scan all slots and make syscalls even on async or `try_*`
+  paths. PID reuse may delay recovery. No hard real-time guarantees.
+
+## Latency on Ki Lenovo
+
+Core i5-12500T, Tempori RT, CPUs 8 → 10, SCHED_FIFO 40, SMT siblings offline.
+End-to-end latency in **µs**, one message in flight, 120,000 samples per case.
+
+| Payload | Zero-copy p50 | p99 | Receiver copy p50 | p99 |
+| --- | ---: | ---: | ---: | ---: |
+| 1 KiB | 5.802 | 6.000 | 5.932 | 6.124 |
+| 10 KiB | 6.086 | 6.345 | 7.220 | 7.620 |
+| 100 KiB | 8.458 | 8.768 | 14.437 | 14.839 |
+| 1 MiB | 38.462 | 38.832 | 85.419 | 89.465 |
+
+Both include reservation and fill. Zero-copy stops at access, not a full
+payload read. Separate `u64` send/recv: **7.004 µs p50, 7.211 µs p99**.
+[Method and summaries](benchmarks/README.md).
+
+## Testing
+
+Run `cargo test --release --locked` with normal nice priority and visible
+child tasks in `/proc`. The ignored worker is a subprocess fixture.
+Release tests passed on x86_64 Linux and Jetson Orin NX (AArch64,
+5.15.148-tegra, statically linked glibc).
+
+On that Jetson, [stress500](examples/stress500.rs) ran 500 producers × 100
+messages and 500 consumers. Two consumers timed out without retries. With
+`RETRY=1`, one timeout recovered: 50,000 unique IDs, no gaps or duplicates,
+and all 1,024 slots reusable. This is a saturation test, not a latency bound.
+
+For a 60-second run with 20 producer and 20 consumer processes, use
+`cargo test --release --locked --test stability -- --ignored --exact stability --nocapture`.
+Each producer sends continuously without retries. The test checks payloads,
+unique IDs, per-worker participation and an empty queue after draining.
+Allow tmpfs space for 8 bytes per received message plus the queue.
