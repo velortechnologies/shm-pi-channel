@@ -8,7 +8,7 @@ license = "MIT"
 repository = "https://github.com/velortechnologies/shm-pi-channel"
 keywords = ["ipc", "shared-memory", "mpmc", "futex", "tokio"]
 categories = ["concurrency", "asynchronous", "os::linux-apis"]
-publish = false
+publish = ["crates-io"]
 
 [dependencies]
 libc = "0.2"
