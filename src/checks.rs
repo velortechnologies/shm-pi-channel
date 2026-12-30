@@ -14,7 +14,7 @@ impl Temp {
         Self(format!("/dev/shm/shm-pi-{}-{}", std::process::id(), now()).into())
     }
     fn main(&self) -> (channel::Sender<u64>, channel::Receiver<u64>) {
-        unsafe { channel::bounded(Mode::Main, &self.0, 7).unwrap() }
+        unsafe { channel::bounded(Mode::Create, &self.0, 7).unwrap() }
     }
     fn start(&self, op: &str) -> Child {
         Command::new(env::current_exe().unwrap())
@@ -73,12 +73,12 @@ fn worker() {
         return;
     }
     if op == "creator" {
-        let (tx, _) = unsafe { channel::bounded::<u64>(Mode::Main, &path, 7).unwrap() };
+        let (tx, _) = unsafe { channel::bounded::<u64>(Mode::Create, &path, 7).unwrap() };
         tx.send(77).unwrap();
         stop();
         return;
     }
-    let (tx, rx) = unsafe { channel::bounded::<u64>(Mode::Connect, &path, 7).unwrap() };
+    let (tx, rx) = unsafe { channel::bounded::<u64>(Mode::Open, &path, 7).unwrap() };
     let q = &tx.0;
     let h = q.h();
     match op.as_str() {
@@ -119,7 +119,7 @@ fn worker() {
         }
         "send" => tx.send(1).unwrap(),
         "async-in" | "async-out" => {
-            let (a, b) = unsafe { channel_async::bounded::<u64>(Mode::Connect, &path, 7).unwrap() };
+            let (a, b) = unsafe { channel_async::bounded::<u64>(Mode::Open, &path, 7).unwrap() };
             tokio::runtime::Builder::new_current_thread()
                 .enable_time()
                 .build()
@@ -175,7 +175,7 @@ fn async_to_sync() {
 fn creator_gone() {
     let p = Temp::new();
     drop(frozen(&p, "creator"));
-    let (_, rx) = unsafe { channel::bounded::<u64>(Mode::Connect, &p.0, 7).unwrap() };
+    let (_, rx) = unsafe { channel::bounded::<u64>(Mode::Open, &p.0, 7).unwrap() };
     assert_eq!(rx.recv().unwrap(), 77)
 }
 #[test]
@@ -287,9 +287,9 @@ fn capacity_and_abi() {
     let p = Temp::new();
     let (tx, rx) = p.main();
     unsafe {
-        assert!(channel::bounded::<u64>(Mode::Main, &p.0, 7).is_err());
-        assert!(channel::bounded::<f64>(Mode::Connect, &p.0, 7).is_err());
-        assert!(channel::bounded::<u32>(Mode::Connect, &p.0, 14).is_err());
+        assert!(channel::bounded::<u64>(Mode::Create, &p.0, 7).is_err());
+        assert!(channel::bounded::<f64>(Mode::Open, &p.0, 7).is_err());
+        assert!(channel::bounded::<u32>(Mode::Open, &p.0, 14).is_err());
     }
     assert_eq!(rx.try_recv().unwrap_err().kind(), ErrorKind::WouldBlock);
     for i in 0..7 {
@@ -308,7 +308,7 @@ fn capacity_and_abi() {
 async fn cancel_both() {
     let p = Temp::new();
     let (s, r) = p.main();
-    let (tx, rx) = unsafe { channel_async::bounded::<u64>(Mode::Connect, &p.0, 7).unwrap() };
+    let (tx, rx) = unsafe { channel_async::bounded::<u64>(Mode::Open, &p.0, 7).unwrap() };
     assert!(tokio::time::timeout(SHORT, rx.recv()).await.is_err());
     for i in 0..7 {
         s.send(i).unwrap()
@@ -323,7 +323,7 @@ async fn cancel_both() {
 #[test]
 fn held_slot() {
     let p = Temp::new();
-    let (tx, rx) = unsafe { channel::bounded::<u64>(Mode::Main, &p.0, 2).unwrap() };
+    let (tx, rx) = unsafe { channel::bounded::<u64>(Mode::Create, &p.0, 2).unwrap() };
     let mut l = tx.loan().unwrap();
     *l = 11;
     let addr = (&*l) as *const u64;
@@ -395,7 +395,7 @@ fn stalled_drop() {
 #[tokio::test]
 async fn async_slots() {
     let p = Temp::new();
-    let (tx, rx) = unsafe { channel_async::bounded::<[u64; 1024]>(Mode::Main, &p.0, 1).unwrap() };
+    let (tx, rx) = unsafe { channel_async::bounded::<[u64; 1024]>(Mode::Create, &p.0, 1).unwrap() };
     let mut l = tx.loan().await.unwrap();
     l.fill(44);
     l.commit_async().await.unwrap();

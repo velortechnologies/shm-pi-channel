@@ -38,14 +38,6 @@ pub enum Mode {
     /// Attach if present, otherwise atomically publish a new queue.
     OpenOrCreate,
 }
-impl Mode {
-    /// Legacy spelling of [`Mode::Create`].
-    #[allow(non_upper_case_globals)]
-    pub const Main: Self = Self::Create;
-    /// Legacy spelling of [`Mode::Open`].
-    #[allow(non_upper_case_globals)]
-    pub const Connect: Self = Self::Open;
-}
 
 // Publish a fully initialized O_TMPFILE without replacing an existing entry.
 // Following the procfs descriptor link avoids requiring CAP_DAC_READ_SEARCH.

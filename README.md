@@ -31,8 +31,7 @@ fn main() -> std::io::Result<()> {
 
 Any peer can start first with `Mode::OpenOrCreate`. Restarting it reopens the
 same FIFO, including pending messages. Use `Mode::Create` for exclusive
-creation or `Mode::Open` to require an existing queue. The old spellings
-`Mode::Main` and `Mode::Connect` still mean create-only and open-only.
+creation or `Mode::Open` to require an existing queue.
 
 Creation uses tmpfs `O_TMPFILE` and `linkat` via `/proc/self/fd`. Only ready
 queues become visible. A crash before publication leaves no named file.
