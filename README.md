@@ -50,6 +50,30 @@ Requires permitted io_uring with FUTEX_WAIT support. Opening an async channel
 probes the kernel and fails if unavailable. No runtime, worker threads or tasks
 are started by the library.
 
+**Do I need the fd?** Not for sync or immediate `try_*` calls. For
+`tx.send(value).await` and `rx.recv().await`, the event loop needs the
+driver fd if the operation parks. The fd belongs to the local io_uring,
+not the shared file. Do not pass it between processes, read it or close it.
+
+[Runnable example](https://github.com/velortechnologies/shm-pi-channel/blob/main/examples/async_fd.rs)
+(Linux 6.7+, two processes, one slot, no runtime):
+
+```sh
+cargo build --features async --example async_fd
+dir=$(mktemp -d /dev/shm/shm-pi.XXXXXX)
+target/debug/examples/async_fd recv "$dir/queue" &
+receiver=$!
+target/debug/examples/async_fd send "$dir/queue"
+wait "$receiver"
+rm "$dir/queue"
+rmdir "$dir"
+```
+
+Either process can start first. The example polls one task, waits in
+`poll(2)` only on `Pending`, calls `dispatch()`, then polls the task again.
+With an existing executor, integrate the fd into its reactor instead of
+blocking an executor thread in `poll(2)`.
+
 **Drive completions yourself.** Before polling futures, register
 `rx.driver().as_raw_fd()` (import `std::os::fd::AsRawFd`) for readability
 in your event loop. Call `rx.driver().dispatch()?` whenever readable to wake

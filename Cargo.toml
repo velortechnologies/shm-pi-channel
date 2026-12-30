@@ -27,3 +27,7 @@ io-uring = { version = "0.7.17", optional = true }
 strip = true
 lto = true
 codegen-units = 1
+
+[[example]]
+name = "async_fd"
+required-features = ["async"]
