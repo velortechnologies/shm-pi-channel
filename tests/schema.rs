@@ -43,8 +43,8 @@ fn derived_sync() {
     std::fs::remove_file(p).unwrap()
 }
 #[cfg(feature = "async")]
-#[tokio::test]
-async fn derived() {
+#[test]
+fn derived() {
     let p = format!("/dev/shm/shm-pi-derived-{}", std::process::id());
     let (tx, _) = unsafe { channel::bounded::<Packet>(Mode::Create, &p, 1).unwrap() };
     assert!(unsafe { channel_async::bounded::<[u64; 3]>(Mode::Open, &p, 1) }.is_err());
@@ -58,6 +58,6 @@ async fn derived() {
         source: [7; 8],
     })
     .unwrap();
-    assert_eq!(rx.recv().await.unwrap().payload, payload);
+    assert_eq!(rx.try_recv().unwrap().payload, payload);
     std::fs::remove_file(p).unwrap()
 }

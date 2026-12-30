@@ -168,20 +168,10 @@ impl<T: ShmData> Queue<T> {
     }
     #[cfg(feature = "async")]
     async fn park(self: &Arc<Self>, seq: Option<(bool, u32)>) -> Result<()> {
-        let q = self.clone();
-        let wait = tokio::task::spawn_blocking(move || {
-            // Bound the lifetime of a detached wait after cancellation.
-            let slice = now() + 25 * MS;
-            if let Some((send, v)) = seq {
-                pi::wait(q.signal(send), v, slice)
-            } else {
-                match pi::locked(&q.h().lock, Some(slice), || ()) {
-                    Err(e) if e.kind() == ErrorKind::TimedOut => Ok(()),
-                    r => r,
-                }
-            }
-        });
-        wait.await.map_err(Error::other)?
+        let driver = self.driver.as_deref().ok_or(ErrorKind::Unsupported)?;
+        driver
+            .wait(seq.map(|(send, seen)| (send, self.signal(send), seen)))
+            .await
     }
     #[cfg(feature = "async")]
     pub(super) async fn reserve_async(self: &Arc<Self>, send: bool) -> Result<Lease<T>> {
@@ -281,8 +271,11 @@ impl<T: ShmData> Loan<T> {
         self.0.publish(Some(deadline(d)))
     }
     #[cfg(feature = "async")]
-    /// Publish the initialized slot asynchronously without a deadline.
+    /// Publish an async endpoint loan without a deadline. Use commit for sync loans.
     pub async fn commit_async(self) -> Result<()> {
+        if self.0.q.driver.is_none() {
+            return Err(ErrorKind::Unsupported.into());
+        }
         self.0.publish_async().await
     }
 }

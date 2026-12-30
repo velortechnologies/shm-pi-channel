@@ -6,7 +6,7 @@
 </h2>
 
 Experimental bounded MPMC FIFO for Rust processes on 64-bit Linux. Sync and
-optional Tokio endpoints share a tmpfs queue. A priority-inheritance (PI) futex protects
+optional async endpoints share a tmpfs queue. A priority-inheritance (PI) futex protects
 queue metadata; zero-copy guards hold a slot, not the lock.
 
 ## Quick start
@@ -40,14 +40,27 @@ wins. Incompatible or damaged files are never reset automatically.
 There is no disconnect notification or automatic unlink. Remove the file
 only after all peers exit.
 
-The default build is synchronous and does not depend on Tokio. Enable the
-`async` feature for `channel_async::bounded` and `Loan::commit_async` (Tokio
-runtime only). Futex waits use Tokio's blocking pool.
+The default build is synchronous. Operations wait indefinitely by default.
+Sync callers can use `*_timeout`. Both APIs offer immediate `try_*` operations.
 
-Endpoints are cloneable. Operations wait indefinitely by default. Sync callers
-can use `*_timeout`. Async callers set deadlines externally, for example with
-`tokio::time::timeout(duration, rx.recv()).await` (enable Tokio's `time`
-feature in the application). Use `try_*` for immediate attempts.
+## Async (Linux 6.7+)
+
+Enable `--features async` for `channel_async::bounded` and `Loan::commit_async`.
+Requires permitted io_uring with FUTEX_WAIT support. Opening an async channel
+probes the kernel and fails if unavailable. No runtime, worker threads or tasks
+are started by the library.
+
+**Drive completions yourself.** Before polling futures, register
+`rx.driver().as_raw_fd()` (import `std::os::fd::AsRawFd`) for readability
+in your event loop. Call `rx.driver().dispatch()?` whenever readable to wake
+pending futures. Keep the endpoint alive while registered. A plain executor
+without this integration cannot wake parked operations. Set timeouts externally.
+
+Each local async open creates one ring shared by both endpoints and their
+clones. Data and space each use one shared futex wait with a 25 ms recovery
+recheck. PI lock contention uses timed retries of TRYLOCK_PI (no inherited
+priority while awaiting a retry). Cancelling a future unregisters its waker;
+the shared wait can finish independently.
 
 ## Zero-copy
 
@@ -71,14 +84,14 @@ fn main() -> std::io::Result<()> {
 }
 ```
 
-FIFO follows commit order. Dropping an unpublished loan cancels it. For Tokio
+FIFO follows commit order. Dropping an unpublished loan cancels it. For async
 use `loan().await?`, `commit_async().await?` and `borrow().await?`.
 A leaked guard can pin a slot until process exit. Recovery replays interrupted
 metadata updates but cannot redeliver a message consumed by a dead reader.
 
 ## Safety and limits
 
-- Linux 5.14+ with `FUTEX_LOCK_PI2`, native glibc threads and `pidfd_open`.
+- Linux 5.14+ (6.7+ for async) with `FUTEX_LOCK_PI2`, native glibc threads and `pidfd_open`.
   Use trusted peers, one PID namespace, identical ABI and local tmpfs. Never
   modify, replace or truncate a live mapping. EXP-005 rejects older layouts.
 - Use fixed-width scalars or arrays. For named structs derive `ShmData` and
@@ -88,7 +101,7 @@ metadata updates but cannot redeliver a message consumed by a dead reader.
 - No fork/exec, signal reentry or custom robust lists while mapped. The lock
   temporarily replaces an empty thread robust list; occupied lists return
   `ResourceBusy`. Unrecoverable restore or unlock failures abort the process.
-- PI applies to the lock owner, not absent peers or Tokio tasks. Reclaiming
+- PI applies to the lock owner, not absent peers or async tasks. Reclaiming
   dead owners may scan all slots and make syscalls even on async or `try_*`
   paths. PID reuse may delay recovery. No hard real-time guarantees.
 

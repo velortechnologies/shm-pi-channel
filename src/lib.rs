@@ -1,11 +1,13 @@
 #![deny(missing_docs)]
 #![doc = include_str!("../README.md")]
 #![cfg(all(target_os = "linux", target_pointer_width = "64"))]
+#[cfg(feature = "async")]
+mod driver;
 mod pi;
 mod pool;
 pub use pool::{Borrowed, Loan};
 mod schema;
-#[cfg(any(test, feature = "async"))]
+#[cfg(test)]
 use pi::MS;
 use pi::now;
 pub use schema::{__mix, ShmData};
@@ -78,6 +80,8 @@ struct Header {
     next: AtomicU64,
 }
 struct Queue<T> {
+    #[cfg(feature = "async")]
+    driver: Option<Box<driver::Driver>>,
     ptr: NonNull<Header>,
     len: usize,
     offset: usize,
@@ -89,6 +93,8 @@ unsafe impl<T: Send> Send for Queue<T> {}
 unsafe impl<T: Send + Sync> Sync for Queue<T> {}
 impl<T> Drop for Queue<T> {
     fn drop(&mut self) {
+        #[cfg(feature = "async")]
+        drop(self.driver.take());
         unsafe {
             libc::munmap(self.ptr.as_ptr().cast(), self.len);
         }
@@ -184,6 +190,8 @@ impl<T: ShmData> Queue<T> {
             len,
             offset,
             cap,
+            #[cfg(feature = "async")]
+            driver: None,
             _t: std::marker::PhantomData,
         });
         let h = q.h();
@@ -217,7 +225,7 @@ impl<T: ShmData> Queue<T> {
     }
 }
 macro_rules! endpoints {
-    () => {
+    ($is_async:literal) => {
         /// Cloneable endpoint for publishing messages.
         #[derive(Clone)]
         pub struct Sender<T>(pub(super) Arc<Queue<T>>);
@@ -234,7 +242,19 @@ macro_rules! endpoints {
             path: impl AsRef<Path>,
             capacity: u32,
         ) -> Result<(Sender<T>, Receiver<T>)> {
+            #[cfg(feature = "async")]
+            let driver = if $is_async {
+                Some(Box::new(driver::Driver::new()?))
+            } else {
+                None
+            };
             let q = Queue::open(mode, path.as_ref(), capacity)?;
+            #[cfg(feature = "async")]
+            let q = {
+                let mut q = q;
+                Arc::get_mut(&mut q).unwrap().driver = driver;
+                q
+            };
             Ok((Sender(q.clone()), Receiver(q)))
         }
 
@@ -265,7 +285,7 @@ macro_rules! endpoints {
 /// Blocking channel endpoints.
 pub mod channel {
     use super::*;
-    endpoints!();
+    endpoints!(false);
     impl<T: ShmData> Sender<T> {
         /// Reserve a writable slot without a deadline.
         pub fn loan(&self) -> Result<Loan<T>> {
@@ -309,10 +329,25 @@ pub mod channel {
     }
 }
 #[cfg(feature = "async")]
-/// Async endpoints for a Tokio runtime. Wrap futures externally to set deadlines.
+/// Async endpoints for Linux 6.7+ with io_uring futex support.
+/// Drive the shared ring via [channel_async::Driver::dispatch] on readability.
+/// Deadlines are external. No runtime, thread or task is started.
 pub mod channel_async {
     use super::*;
-    endpoints!();
+    pub use crate::driver::Driver;
+    endpoints!(true);
+    impl<T> Sender<T> {
+        /// Register this shared ring for readable events and call Driver::dispatch.
+        pub fn driver(&self) -> &Driver {
+            self.0.driver.as_deref().unwrap()
+        }
+    }
+    impl<T> Receiver<T> {
+        /// The same completion source as the paired sender and all clones.
+        pub fn driver(&self) -> &Driver {
+            self.0.driver.as_deref().unwrap()
+        }
+    }
     impl<T: ShmData> Sender<T> {
         /// Reserve a writable slot without a deadline.
         pub async fn loan(&self) -> Result<Loan<T>> {

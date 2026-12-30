@@ -3,16 +3,16 @@ name = "shm-pi-channel"
 version = "0.0.4"
 edition = "2024"
 authors = ["Kira Velor <ki@velortechnologies.com>"]
-description = "Bounded shared-memory MPMC channels for Linux with priority inheritance, zero-copy slots and Tokio support"
+description = "Bounded shared-memory MPMC channels for Linux with priority inheritance, zero-copy slots and optional io_uring async support"
 license = "MIT"
 repository = "https://github.com/velortechnologies/shm-pi-channel"
-keywords = ["ipc", "shared-memory", "mpmc", "futex", "tokio"]
+keywords = ["ipc", "shared-memory", "mpmc", "futex", "io-uring"]
 categories = ["concurrency", "asynchronous", "os::linux-apis"]
 publish = ["crates-io"]
 
 [features]
 default = []
-async = ["dep:tokio"]
+async = ["dep:io-uring"]
 
 [package.metadata.docs.rs]
 all-features = true
@@ -21,10 +21,7 @@ all-features = true
 libc = "0.2"
 bytemuck = { version = "1", features = ["derive", "min_const_generics"] }
 shm-pi-derive = { version = "0.0.1", path = "derive" }
-tokio = { optional = true, version = "1", features = ["rt"] }
-
-[dev-dependencies]
-tokio = { version = "1", features = ["time", "macros"] }
+io-uring = { version = "0.7.17", optional = true }
 
 [profile.release]
 strip = true

@@ -121,18 +121,15 @@ fn worker() {
         #[cfg(feature = "async")]
         "async-in" | "async-out" => {
             let (a, b) = unsafe { channel_async::bounded::<u64>(Mode::Open, &path, 7).unwrap() };
-            tokio::runtime::Builder::new_current_thread()
-                .build()
-                .unwrap()
-                .block_on(async {
-                    for i in 0..1000 {
-                        if op == "async-in" {
-                            assert_eq!(b.recv().await.unwrap(), i)
-                        } else {
-                            a.send(i).await.unwrap()
-                        }
+            drive(a.driver(), async {
+                for i in 0..1000 {
+                    if op == "async-in" {
+                        assert_eq!(b.recv().await.unwrap(), i)
+                    } else {
+                        a.send(i).await.unwrap()
                     }
-                });
+                }
+            });
         }
         s if s.starts_with('p') => {
             let base = s[1..].parse::<u64>().unwrap() * 1000;
@@ -308,20 +305,21 @@ fn capacity_and_abi() {
     }
 }
 #[cfg(feature = "async")]
-#[tokio::test]
-async fn cancel_both() {
+#[test]
+fn cancel_both() {
     let p = Temp::new();
     let (s, r) = p.main();
     let (tx, rx) = unsafe { channel_async::bounded::<u64>(Mode::Open, &p.0, 7).unwrap() };
-    assert!(tokio::time::timeout(SHORT, rx.recv()).await.is_err());
+    pending(rx.recv());
     for i in 0..7 {
         s.send(i).unwrap()
     }
-    assert!(tokio::time::timeout(SHORT, tx.send(9)).await.is_err());
+    pending(tx.send(9));
     for i in 0..7 {
         assert_eq!(r.recv().unwrap(), i)
     }
-    tokio::time::sleep(SHORT).await;
+    drive(tx.driver(), tx.send(42)).unwrap();
+    assert_eq!(drive(rx.driver(), rx.recv()).unwrap(), 42);
     assert_eq!(r.try_recv().unwrap_err().kind(), ErrorKind::WouldBlock);
 }
 #[test]
@@ -397,19 +395,19 @@ fn stalled_drop() {
     }
 }
 #[cfg(feature = "async")]
-#[tokio::test]
-async fn async_slots() {
+#[test]
+fn async_slots() {
     let p = Temp::new();
     let (tx, rx) = unsafe { channel_async::bounded::<[u64; 1024]>(Mode::Create, &p.0, 1).unwrap() };
-    let mut l = tx.loan().await.unwrap();
+    let mut l = drive(tx.driver(), tx.loan()).unwrap();
     l.fill(44);
-    l.commit_async().await.unwrap();
-    let b = rx.borrow().await.unwrap();
+    drive(tx.driver(), l.commit_async()).unwrap();
+    let b = drive(rx.driver(), rx.borrow()).unwrap();
     assert_eq!(b[50], 44);
-    assert!(tokio::time::timeout(SHORT, tx.loan()).await.is_err());
+    pending(tx.loan());
     let copy = (*b).to_owned();
     drop(b);
-    tx.send([0; 1024]).await.unwrap();
+    drive(tx.driver(), tx.send([0; 1024])).unwrap();
     assert_eq!(copy[50], 44);
 }
 
@@ -468,8 +466,8 @@ fn restart_preserves_pending_messages_sync() {
     assert_eq!(rx.recv().unwrap(), u64::from(next));
 }
 #[cfg(feature = "async")]
-#[tokio::test]
-async fn restart_preserves_pending_messages() {
+#[test]
+fn restart_preserves_pending_messages() {
     let p = Temp::new();
     let first = p.start("restart");
     let id = first.id();
@@ -480,8 +478,8 @@ async fn restart_preserves_pending_messages() {
     let next = second.id();
     done(second);
     assert_eq!(ino, fs::metadata(&p.0).unwrap().ino());
-    assert_eq!(rx.recv().await.unwrap(), u64::from(id));
-    assert_eq!(rx.recv().await.unwrap(), u64::from(next));
+    assert_eq!(drive(rx.driver(), rx.recv()).unwrap(), u64::from(id));
+    assert_eq!(drive(rx.driver(), rx.recv()).unwrap(), u64::from(next));
 }
 
 #[test]
@@ -533,18 +531,99 @@ fn blocking_waits_past_five_seconds() {
 }
 
 #[cfg(feature = "async")]
-#[tokio::test]
-async fn async_waits_past_five_seconds() {
+#[test]
+fn async_waits_past_five_seconds() {
     let a = Temp::new();
     let b = Temp::new();
     let (tx, rx) = unsafe { channel_async::bounded::<u64>(Mode::Create, &a.0, 1).unwrap() };
     let (full, drain) = unsafe { channel_async::bounded::<u64>(Mode::Create, &b.0, 1).unwrap() };
-    full.send(1).await.unwrap();
-    let reader = tokio::spawn(async move { rx.recv().await });
-    let writer = tokio::spawn(async move { full.send(2).await });
-    tokio::time::sleep(Duration::from_millis(5300)).await;
-    tx.send(42).await.unwrap();
-    assert_eq!(drain.recv().await.unwrap(), 1);
-    assert_eq!(reader.await.unwrap().unwrap(), 42);
-    writer.await.unwrap().unwrap();
+    drive(full.driver(), full.send(1)).unwrap();
+    let mut reader = std::pin::pin!(rx.recv());
+    let mut writer = std::pin::pin!(full.send(2));
+    pending(reader.as_mut());
+    pending(writer.as_mut());
+    thread::sleep(Duration::from_millis(5300));
+    drive(tx.driver(), tx.send(42)).unwrap();
+    assert_eq!(drive(drain.driver(), drain.recv()).unwrap(), 1);
+    assert_eq!(drive(rx.driver(), reader).unwrap(), 42);
+    drive(full.driver(), writer).unwrap();
+}
+
+#[cfg(feature = "async")]
+fn pending(f: impl Future) {
+    let mut f = std::pin::pin!(f);
+    assert!(
+        f.as_mut()
+            .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
+            .is_pending()
+    );
+}
+
+#[cfg(feature = "async")]
+fn drive<F: Future>(driver: &channel_async::Driver, f: F) -> F::Output {
+    let mut f = std::pin::pin!(f);
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    loop {
+        if let std::task::Poll::Ready(value) = f.as_mut().poll(&mut cx) {
+            return value;
+        }
+        let mut fd = libc::pollfd {
+            fd: driver.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        assert_eq!(unsafe { libc::poll(&mut fd, 1, 2000) }, 1);
+        driver.dispatch().unwrap();
+    }
+}
+
+#[cfg(feature = "async")]
+#[test]
+fn shared_ring_wakes_only_live_waiters() {
+    struct Count(AtomicU32);
+    impl std::task::Wake for Count {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Relaxed);
+        }
+    }
+    let p = Temp::new();
+    let (tx, rx) = unsafe { channel_async::bounded::<u64>(Mode::Create, &p.0, 7).unwrap() };
+    let count = Arc::new(Count(AtomicU32::new(0)));
+    let waker = std::task::Waker::from(count.clone());
+    let mut cx = std::task::Context::from_waker(&waker);
+    let mut waits: Vec<_> = (0..64).map(|_| Box::pin(rx.recv())).collect();
+    for f in &mut waits {
+        assert!(f.as_mut().poll(&mut cx).is_pending());
+    }
+    waits.truncate(2);
+    tx.try_send(7).unwrap();
+    tx.try_send(8).unwrap();
+    for _ in 0..4 {
+        let mut fd = libc::pollfd {
+            fd: tx.driver().as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        assert_eq!(unsafe { libc::poll(&mut fd, 1, 1000) }, 1);
+        rx.driver().dispatch().unwrap();
+        if count.0.load(Relaxed) != 0 {
+            break;
+        }
+    }
+    assert_eq!(count.0.load(Relaxed), 2);
+    assert_eq!(drive(rx.driver(), waits.remove(0)).unwrap(), 7);
+    assert_eq!(drive(rx.driver(), waits.remove(0)).unwrap(), 8);
+}
+
+#[cfg(feature = "async")]
+#[test]
+fn async_owner_death_during_retry() {
+    let p = Temp::new();
+    let (tx, rx) = unsafe { channel_async::bounded::<u64>(Mode::Create, &p.0, 7).unwrap() };
+    let holder = frozen(&p, "hold");
+    let mut send = std::pin::pin!(tx.send(33));
+    pending(send.as_mut());
+    drop(holder);
+    drive(tx.driver(), send).unwrap();
+    assert_eq!(rx.try_recv().unwrap(), 33);
 }
