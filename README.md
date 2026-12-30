@@ -59,11 +59,11 @@ not the shared file. Do not pass it between processes, read it or close it.
 (Linux 6.7+, two processes, one slot, no runtime):
 
 ```sh
-cargo build --features async --example async_fd
+cargo build --release --features async --example async_fd
 dir=$(mktemp -d /dev/shm/shm-pi.XXXXXX)
-target/debug/examples/async_fd recv "$dir/queue" &
+target/release/examples/async_fd recv "$dir/queue" &
 receiver=$!
-target/debug/examples/async_fd send "$dir/queue"
+target/release/examples/async_fd send "$dir/queue"
 wait "$receiver"
 rm "$dir/queue"
 rmdir "$dir"
