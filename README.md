@@ -45,8 +45,8 @@ The default build is synchronous and does not depend on Tokio. Enable the
 runtime with time enabled). Waiting uses Tokio's blocking pool for futex
 waits and its timer for deadlines.
 
-Endpoints are cloneable;
-send/receive default to 5 seconds. Use `*_timeout` or `try_*` for explicit
+Endpoints are cloneable. Send, receive, loan, borrow and commit wait indefinitely
+unless cancelled or an error occurs. Use `*_timeout` or `try_*` for explicit
 deadlines or immediate attempts (contention can return `WouldBlock`).
 
 ## Zero-copy

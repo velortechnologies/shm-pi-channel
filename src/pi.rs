@@ -141,7 +141,9 @@ pub(crate) fn locked<R>(word: &AtomicU32, end: Option<u64>, body: impl FnOnce() 
     register(addr)?;
     let _restore = Restore(old, &head, &node);
     loop {
-        let r = if let Some(limit) = end {
+        let r = if end == Some(super::FOREVER) {
+            futex(word, 13, 0, std::ptr::null()) // FUTEX_LOCK_PI2, no deadline
+        } else if let Some(limit) = end {
             if now() >= limit {
                 return Err(ErrorKind::TimedOut.into());
             }

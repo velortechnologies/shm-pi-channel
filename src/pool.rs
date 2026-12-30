@@ -180,6 +180,9 @@ impl<T: ShmData> Queue<T> {
                 }
             }
         });
+        if end == FOREVER {
+            return wait.await.map_err(Error::other)?;
+        }
         tokio::time::timeout(Duration::from_nanos(end.saturating_sub(now())), wait)
             .await
             .map_err(|_| Error::from(ErrorKind::TimedOut))?
@@ -188,7 +191,7 @@ impl<T: ShmData> Queue<T> {
     #[cfg(feature = "async")]
     pub(super) async fn reserve_async(self: &Arc<Self>, send: bool, end: u64) -> Result<Lease<T>> {
         loop {
-            if now() >= end {
+            if end != FOREVER && now() >= end {
                 return Err(ErrorKind::TimedOut.into());
             }
             let seq = match self.attempt(send, None) {
@@ -230,7 +233,7 @@ impl<T: ShmData> Lease<T> {
     #[cfg(feature = "async")]
     pub(super) async fn publish_async(mut self, end: u64) -> Result<()> {
         loop {
-            if now() >= end {
+            if end != FOREVER && now() >= end {
                 return Err(ErrorKind::TimedOut.into());
             }
             match self.publish(None) {
@@ -280,18 +283,18 @@ impl<T: ShmData> DerefMut for Loan<T> {
     }
 }
 impl<T: ShmData> Loan<T> {
-    /// Publish the initialized slot with a five-second timeout.
-    pub fn commit(self) -> Result<()> {
-        self.commit_timeout(DEFAULT)
+    /// Publish the initialized slot without a deadline.
+    pub fn commit(mut self) -> Result<()> {
+        self.0.publish(Some(FOREVER))
     }
     /// Publish the initialized slot using `d` as the timeout.
     pub fn commit_timeout(mut self, d: Duration) -> Result<()> {
         self.0.publish(Some(deadline(d)))
     }
     #[cfg(feature = "async")]
-    /// Publish the initialized slot asynchronously with a five-second timeout.
+    /// Publish the initialized slot asynchronously without a deadline.
     pub async fn commit_async(self) -> Result<()> {
-        self.0.publish_async(deadline(DEFAULT)).await
+        self.0.publish_async(FOREVER).await
     }
 }
 #[cfg(test)]

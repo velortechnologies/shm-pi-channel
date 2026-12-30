@@ -29,7 +29,8 @@ use std::{
     time::Duration,
 };
 const MAGIC: u32 = 0x5049_0003;
-const DEFAULT: Duration = Duration::from_secs(5);
+// None means try-lock; Some(FOREVER) means block without a deadline.
+const FOREVER: u64 = u64::MAX;
 /// Select whether to create a queue or attach to one.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -266,17 +267,19 @@ pub mod channel {
     use super::*;
     endpoints!();
     impl<T: ShmData> Sender<T> {
-        /// Reserve a writable slot with a five-second timeout.
+        /// Reserve a writable slot without a deadline.
         pub fn loan(&self) -> Result<Loan<T>> {
-            self.loan_timeout(DEFAULT)
+            self.0.reserve(true, Some(FOREVER)).map(Loan)
         }
         /// Reserve a writable slot using `d` as the timeout.
         pub fn loan_timeout(&self, d: Duration) -> Result<Loan<T>> {
             self.0.reserve(true, Some(deadline(d))).map(Loan)
         }
-        /// Publish a message by value with a five-second timeout.
+        /// Publish a message by value without a deadline.
         pub fn send(&self, v: T) -> Result<()> {
-            self.send_timeout(v, DEFAULT)
+            let mut l = self.loan()?;
+            *l = v;
+            l.commit()
         }
         /// Publish a message by value using `d` as the timeout.
         pub fn send_timeout(&self, v: T, d: Duration) -> Result<()> {
@@ -287,17 +290,17 @@ pub mod channel {
         }
     }
     impl<T: ShmData> Receiver<T> {
-        /// Dequeue a message by reference with a five-second timeout. Drop the guard to release the slot.
+        /// Dequeue a message by reference without a deadline. Drop the guard to release the slot.
         pub fn borrow(&self) -> Result<Borrowed<T>> {
-            self.borrow_timeout(DEFAULT)
+            self.0.reserve(false, Some(FOREVER)).map(Borrowed)
         }
         /// Dequeue a message by reference using `d` as the timeout. Drop the guard to release the slot.
         pub fn borrow_timeout(&self, d: Duration) -> Result<Borrowed<T>> {
             self.0.reserve(false, Some(deadline(d))).map(Borrowed)
         }
-        /// Dequeue a message by value with a five-second timeout.
+        /// Dequeue a message by value without a deadline.
         pub fn recv(&self) -> Result<T> {
-            self.recv_timeout(DEFAULT)
+            Ok(*self.borrow()?)
         }
         /// Dequeue a message by value using `d` as the timeout.
         pub fn recv_timeout(&self, d: Duration) -> Result<T> {
@@ -311,17 +314,19 @@ pub mod channel_async {
     use super::*;
     endpoints!();
     impl<T: ShmData> Sender<T> {
-        /// Reserve a writable slot with a five-second timeout.
+        /// Reserve a writable slot without a deadline.
         pub async fn loan(&self) -> Result<Loan<T>> {
-            self.loan_timeout(DEFAULT).await
+            self.0.reserve_async(true, FOREVER).await.map(Loan)
         }
         /// Reserve a writable slot using `d` as the timeout.
         pub async fn loan_timeout(&self, d: Duration) -> Result<Loan<T>> {
             self.0.reserve_async(true, deadline(d)).await.map(Loan)
         }
-        /// Publish a message by value with a five-second timeout.
+        /// Publish a message by value without a deadline.
         pub async fn send(&self, v: T) -> Result<()> {
-            self.send_timeout(v, DEFAULT).await
+            let mut l = self.loan().await?;
+            *l = v;
+            l.commit_async().await
         }
         /// Publish a message by value using `d` as the timeout.
         pub async fn send_timeout(&self, v: T, d: Duration) -> Result<()> {
@@ -332,17 +337,17 @@ pub mod channel_async {
         }
     }
     impl<T: ShmData> Receiver<T> {
-        /// Dequeue a message by reference with a five-second timeout. Drop the guard to release the slot.
+        /// Dequeue a message by reference without a deadline. Drop the guard to release the slot.
         pub async fn borrow(&self) -> Result<Borrowed<T>> {
-            self.borrow_timeout(DEFAULT).await
+            self.0.reserve_async(false, FOREVER).await.map(Borrowed)
         }
         /// Dequeue a message by reference using `d` as the timeout. Drop the guard to release the slot.
         pub async fn borrow_timeout(&self, d: Duration) -> Result<Borrowed<T>> {
             self.0.reserve_async(false, deadline(d)).await.map(Borrowed)
         }
-        /// Dequeue a message by value with a five-second timeout.
+        /// Dequeue a message by value without a deadline.
         pub async fn recv(&self) -> Result<T> {
-            self.recv_timeout(DEFAULT).await
+            Ok(*self.borrow().await?)
         }
         /// Dequeue a message by value using `d` as the timeout.
         pub async fn recv_timeout(&self, d: Duration) -> Result<T> {

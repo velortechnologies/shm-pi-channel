@@ -514,3 +514,38 @@ fn open_modes_never_reset_existing_files() {
     assert!(unsafe { channel::bounded::<u64>(Mode::OpenOrCreate, &other.0, 7) }.is_err());
     assert_eq!(fs::read(&other.0).unwrap(), b"not a queue");
 }
+
+#[test]
+fn blocking_waits_past_five_seconds() {
+    let a = Temp::new();
+    let b = Temp::new();
+    let (tx, rx) = a.main();
+    let (full, drain) = b.main();
+    for i in 0..7 {
+        full.send(i).unwrap();
+    }
+    let reader = thread::spawn(move || rx.recv());
+    let writer = thread::spawn(move || full.send(7));
+    thread::sleep(Duration::from_millis(5300));
+    tx.send_timeout(42, SHORT).unwrap();
+    assert_eq!(drain.recv_timeout(SHORT).unwrap(), 0);
+    assert_eq!(reader.join().unwrap().unwrap(), 42);
+    writer.join().unwrap().unwrap();
+}
+
+#[cfg(feature = "async")]
+#[tokio::test]
+async fn async_waits_past_five_seconds() {
+    let a = Temp::new();
+    let b = Temp::new();
+    let (tx, rx) = unsafe { channel_async::bounded::<u64>(Mode::Create, &a.0, 1).unwrap() };
+    let (full, drain) = unsafe { channel_async::bounded::<u64>(Mode::Create, &b.0, 1).unwrap() };
+    full.send(1).await.unwrap();
+    let reader = tokio::spawn(async move { rx.recv().await });
+    let writer = tokio::spawn(async move { full.send(2).await });
+    tokio::time::sleep(Duration::from_millis(5300)).await;
+    tx.send(42).await.unwrap();
+    assert_eq!(drain.recv().await.unwrap(), 1);
+    assert_eq!(reader.await.unwrap().unwrap(), 42);
+    writer.await.unwrap().unwrap();
+}
