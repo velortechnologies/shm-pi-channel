@@ -241,8 +241,11 @@ fn mpmc() {
         fs::remove_file(path).unwrap();
         ids.extend(
             bytes
-                .chunks_exact(8)
-                .map(|x| u64::from_ne_bytes(x.try_into().unwrap())),
+                .as_chunks::<8>()
+                .0
+                .iter()
+                .copied()
+                .map(u64::from_ne_bytes),
         );
     }
     ids.sort_unstable();

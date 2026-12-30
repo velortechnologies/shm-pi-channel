@@ -7,7 +7,7 @@ use std::{
     io::{self, Write},
     sync::atomic::{Ordering, compiler_fence},
 };
-const N: usize = 1 * 1024;
+const N: usize = 1024;
 type Block = [u64; N / 8];
 fn clock() -> u64 {
     compiler_fence(Ordering::SeqCst);

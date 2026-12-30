@@ -129,8 +129,8 @@ fn stability() -> io::Result<()> {
         let data = fs::read(dir.join(format!("received-{k}")))?;
         assert!(!data.is_empty());
         assert_eq!(data.len() % 8, 0);
-        for bytes in data.chunks_exact(8) {
-            let id = u64::from_le_bytes(bytes.try_into().unwrap()) as usize;
+        for &bytes in data.as_chunks::<8>().0 {
+            let id = u64::from_le_bytes(bytes) as usize;
             assert!(
                 !std::mem::replace(&mut seen[id % N][id / N], true),
                 "duplicate {id}"

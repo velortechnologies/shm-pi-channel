@@ -1,4 +1,9 @@
-# shm-pi-channel
+<h2>
+  shm-pi-channel - Shared-memory channels for Rust
+  <a href="https://crates.io/crates/shm-pi-channel"><img alt="crates.io" src="https://img.shields.io/crates/v/shm-pi-channel.svg"></a>
+  <a href="https://docs.rs/shm-pi-channel"><img alt="docs.rs" src="https://docs.rs/shm-pi-channel/badge.svg"></a>
+  <a href="https://github.com/velortechnologies/shm-pi-channel/actions/workflows/ci.yml"><img alt="GitHub Actions CI" src="https://github.com/velortechnologies/shm-pi-channel/actions/workflows/ci.yml/badge.svg"></a>
+</h2>
 
 Experimental bounded MPMC FIFO for Rust processes on 64-bit Linux. Sync and
 Tokio endpoints share a tmpfs queue. A priority-inheritance (PI) futex protects

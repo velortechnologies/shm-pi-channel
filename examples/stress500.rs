@@ -19,7 +19,7 @@ fn timed<T>(k: usize, j: usize, mut f: impl FnMut() -> Result<T>) -> Result<T> {
             Err(e) if e.kind() == ErrorKind::TimedOut => {
                 eprintln!(
                     "timeout role={} k={k} j={j} retry={retry}",
-                    if k % 2 == 0 { "tx" } else { "rx" }
+                    if k.is_multiple_of(2) { "tx" } else { "rx" }
                 );
                 if retry == 5 || env::var_os("RETRY").is_none() {
                     return Err(e);
@@ -50,7 +50,7 @@ fn main() -> Result<()> {
             assert!(start.elapsed().as_secs() < 120);
             thread::sleep(Duration::from_millis(25));
         }
-        if k % 2 == 0 {
+        if k.is_multiple_of(2) {
             for j in 0..n {
                 timed(k, j, || tx.send(msg(((k / 2) * n + j) as u64)))?;
             }
@@ -104,8 +104,8 @@ fn main() -> Result<()> {
             continue;
         };
         assert_eq!(bytes.len(), 8 * n);
-        for b in bytes.chunks_exact(8) {
-            let i = u64::from_le_bytes(b.try_into().unwrap()) as usize;
+        for &b in bytes.as_chunks::<8>().0 {
+            let i = u64::from_le_bytes(b) as usize;
             if std::mem::replace(&mut seen[i], true) {
                 dup += 1;
             }
