@@ -92,15 +92,17 @@ metadata updates but cannot redeliver a message consumed by a dead reader.
 x86_64 (i5-12500T), Linux RT, CPUs 8 → 10, SCHED_FIFO 40, SMT siblings offline.
 End-to-end latency in **µs**, one message in flight, 120,000 samples per case.
 
-| Payload | Zero-copy p50 | p99 | Receiver copy p50 | p99 |
-| --- | ---: | ---: | ---: | ---: |
-| 1 KiB | 5.802 | 6.000 | 5.932 | 6.124 |
-| 10 KiB | 6.086 | 6.345 | 7.220 | 7.620 |
-| 100 KiB | 8.458 | 8.768 | 14.437 | 14.839 |
-| 1 MiB | 38.462 | 38.832 | 85.419 | 89.465 |
+Max is the largest observed latency across six runs, not a guaranteed bound.
+
+| Payload | Zero-copy max | p50 | p99 | Receiver copy max | p50 | p99 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 KiB | **6.509** | 5.802 | 6.000 | **6.552** | 5.932 | 6.124 |
+| 10 KiB | **6.895** | 6.086 | 6.345 | **9.003** | 7.220 | 7.620 |
+| 100 KiB | **9.370** | 8.458 | 8.768 | **16.128** | 14.437 | 14.839 |
+| 1 MiB | **41.449** | 38.462 | 38.832 | **95.038** | 85.419 | 89.465 |
 
 Both include reservation and fill. Zero-copy stops at access, not a full
-payload read. Separate `u64` send/recv: **7.004 µs p50, 7.211 µs p99**.
+payload read. Separate `u64` send/recv: **7.656 µs max**, 7.004 µs p50, 7.211 µs p99.
 [Method and summaries](benchmarks/README.md).
 
 ## Testing
