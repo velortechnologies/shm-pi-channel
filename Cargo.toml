@@ -21,7 +21,10 @@ all-features = true
 libc = "0.2"
 bytemuck = { version = "1", features = ["derive", "min_const_generics"] }
 shm-pi-derive = { version = "0.0.1", path = "derive" }
-tokio = { optional = true, version = "1", features = ["rt", "time", "macros"] }
+tokio = { optional = true, version = "1", features = ["rt"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["time", "macros"] }
 
 [profile.release]
 strip = true

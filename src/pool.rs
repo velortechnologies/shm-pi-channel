@@ -167,10 +167,11 @@ impl<T: ShmData> Queue<T> {
         }
     }
     #[cfg(feature = "async")]
-    async fn park(self: &Arc<Self>, seq: Option<(bool, u32)>, end: u64) -> Result<()> {
+    async fn park(self: &Arc<Self>, seq: Option<(bool, u32)>) -> Result<()> {
         let q = self.clone();
         let wait = tokio::task::spawn_blocking(move || {
-            let slice = end.min(now() + 25 * MS);
+            // Bound the lifetime of a detached wait after cancellation.
+            let slice = now() + 25 * MS;
             if let Some((send, v)) = seq {
                 pi::wait(q.signal(send), v, slice)
             } else {
@@ -180,20 +181,11 @@ impl<T: ShmData> Queue<T> {
                 }
             }
         });
-        if end == FOREVER {
-            return wait.await.map_err(Error::other)?;
-        }
-        tokio::time::timeout(Duration::from_nanos(end.saturating_sub(now())), wait)
-            .await
-            .map_err(|_| Error::from(ErrorKind::TimedOut))?
-            .map_err(Error::other)?
+        wait.await.map_err(Error::other)?
     }
     #[cfg(feature = "async")]
-    pub(super) async fn reserve_async(self: &Arc<Self>, send: bool, end: u64) -> Result<Lease<T>> {
+    pub(super) async fn reserve_async(self: &Arc<Self>, send: bool) -> Result<Lease<T>> {
         loop {
-            if end != FOREVER && now() >= end {
-                return Err(ErrorKind::TimedOut.into());
-            }
             let seq = match self.attempt(send, None) {
                 Ok(Outcome::Done(i)) => {
                     return Ok(Lease {
@@ -206,7 +198,7 @@ impl<T: ShmData> Queue<T> {
                 Err(e) if e.kind() == ErrorKind::WouldBlock => None,
                 Err(e) => return Err(e),
             };
-            self.park(seq, end).await?
+            self.park(seq).await?
         }
     }
 }
@@ -231,13 +223,10 @@ impl<T: ShmData> Lease<T> {
         Ok(())
     }
     #[cfg(feature = "async")]
-    pub(super) async fn publish_async(mut self, end: u64) -> Result<()> {
+    pub(super) async fn publish_async(mut self) -> Result<()> {
         loop {
-            if end != FOREVER && now() >= end {
-                return Err(ErrorKind::TimedOut.into());
-            }
             match self.publish(None) {
-                Err(e) if e.kind() == ErrorKind::WouldBlock => self.q.park(None, end).await?,
+                Err(e) if e.kind() == ErrorKind::WouldBlock => self.q.park(None).await?,
                 r => return r,
             }
         }
@@ -294,7 +283,7 @@ impl<T: ShmData> Loan<T> {
     #[cfg(feature = "async")]
     /// Publish the initialized slot asynchronously without a deadline.
     pub async fn commit_async(self) -> Result<()> {
-        self.0.publish_async(FOREVER).await
+        self.0.publish_async().await
     }
 }
 #[cfg(test)]

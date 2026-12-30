@@ -42,12 +42,12 @@ only after all peers exit.
 
 The default build is synchronous and does not depend on Tokio. Enable the
 `async` feature for `channel_async::bounded` and `Loan::commit_async` (Tokio
-runtime with time enabled). Waiting uses Tokio's blocking pool for futex
-waits and its timer for deadlines.
+runtime only). Futex waits use Tokio's blocking pool.
 
-Endpoints are cloneable. Send, receive, loan, borrow and commit wait indefinitely
-unless cancelled or an error occurs. Use `*_timeout` or `try_*` for explicit
-deadlines or immediate attempts (contention can return `WouldBlock`).
+Endpoints are cloneable. Operations wait indefinitely by default. Sync callers
+can use `*_timeout`. Async callers set deadlines externally, for example with
+`tokio::time::timeout(duration, rx.recv()).await` (enable Tokio's `time`
+feature in the application). Use `try_*` for immediate attempts.
 
 ## Zero-copy
 

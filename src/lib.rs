@@ -309,18 +309,14 @@ pub mod channel {
     }
 }
 #[cfg(feature = "async")]
-/// Async endpoints for a Tokio runtime with time enabled.
+/// Async endpoints for a Tokio runtime. Wrap futures externally to set deadlines.
 pub mod channel_async {
     use super::*;
     endpoints!();
     impl<T: ShmData> Sender<T> {
         /// Reserve a writable slot without a deadline.
         pub async fn loan(&self) -> Result<Loan<T>> {
-            self.0.reserve_async(true, FOREVER).await.map(Loan)
-        }
-        /// Reserve a writable slot using `d` as the timeout.
-        pub async fn loan_timeout(&self, d: Duration) -> Result<Loan<T>> {
-            self.0.reserve_async(true, deadline(d)).await.map(Loan)
+            self.0.reserve_async(true).await.map(Loan)
         }
         /// Publish a message by value without a deadline.
         pub async fn send(&self, v: T) -> Result<()> {
@@ -328,30 +324,15 @@ pub mod channel_async {
             *l = v;
             l.commit_async().await
         }
-        /// Publish a message by value using `d` as the timeout.
-        pub async fn send_timeout(&self, v: T, d: Duration) -> Result<()> {
-            let end = deadline(d);
-            let mut l = Loan(self.0.reserve_async(true, end).await?);
-            *l = v;
-            l.0.publish_async(end).await
-        }
     }
     impl<T: ShmData> Receiver<T> {
         /// Dequeue a message by reference without a deadline. Drop the guard to release the slot.
         pub async fn borrow(&self) -> Result<Borrowed<T>> {
-            self.0.reserve_async(false, FOREVER).await.map(Borrowed)
-        }
-        /// Dequeue a message by reference using `d` as the timeout. Drop the guard to release the slot.
-        pub async fn borrow_timeout(&self, d: Duration) -> Result<Borrowed<T>> {
-            self.0.reserve_async(false, deadline(d)).await.map(Borrowed)
+            self.0.reserve_async(false).await.map(Borrowed)
         }
         /// Dequeue a message by value without a deadline.
         pub async fn recv(&self) -> Result<T> {
             Ok(*self.borrow().await?)
-        }
-        /// Dequeue a message by value using `d` as the timeout.
-        pub async fn recv_timeout(&self, d: Duration) -> Result<T> {
-            Ok(*self.borrow_timeout(d).await?)
         }
     }
 }

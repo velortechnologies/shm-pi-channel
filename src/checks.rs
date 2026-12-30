@@ -122,7 +122,6 @@ fn worker() {
         "async-in" | "async-out" => {
             let (a, b) = unsafe { channel_async::bounded::<u64>(Mode::Open, &path, 7).unwrap() };
             tokio::runtime::Builder::new_current_thread()
-                .enable_time()
                 .build()
                 .unwrap()
                 .block_on(async {
@@ -407,7 +406,7 @@ async fn async_slots() {
     l.commit_async().await.unwrap();
     let b = rx.borrow().await.unwrap();
     assert_eq!(b[50], 44);
-    assert!(tx.loan_timeout(SHORT).await.is_err());
+    assert!(tokio::time::timeout(SHORT, tx.loan()).await.is_err());
     let copy = (*b).to_owned();
     drop(b);
     tx.send([0; 1024]).await.unwrap();
