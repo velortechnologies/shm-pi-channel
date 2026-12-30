@@ -10,14 +10,18 @@ keywords = ["ipc", "shared-memory", "mpmc", "futex", "tokio"]
 categories = ["concurrency", "asynchronous", "os::linux-apis"]
 publish = ["crates-io"]
 
+[features]
+default = []
+async = ["dep:tokio"]
+
+[package.metadata.docs.rs]
+all-features = true
+
 [dependencies]
 libc = "0.2"
 bytemuck = { version = "1", features = ["derive", "min_const_generics"] }
 shm-pi-derive = { version = "0.0.1", path = "derive" }
-tokio = { version = "1", features = ["rt", "time"] }
-
-[dev-dependencies]
-tokio = { version = "1", features = ["rt", "time", "macros"] }
+tokio = { optional = true, version = "1", features = ["rt", "time", "macros"] }
 
 [profile.release]
 strip = true

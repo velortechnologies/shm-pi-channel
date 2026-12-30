@@ -166,6 +166,7 @@ impl<T: ShmData> Queue<T> {
             }
         }
     }
+    #[cfg(feature = "async")]
     async fn park(self: &Arc<Self>, seq: Option<(bool, u32)>, end: u64) -> Result<()> {
         let q = self.clone();
         let wait = tokio::task::spawn_blocking(move || {
@@ -184,6 +185,7 @@ impl<T: ShmData> Queue<T> {
             .map_err(|_| Error::from(ErrorKind::TimedOut))?
             .map_err(Error::other)?
     }
+    #[cfg(feature = "async")]
     pub(super) async fn reserve_async(self: &Arc<Self>, send: bool, end: u64) -> Result<Lease<T>> {
         loop {
             if now() >= end {
@@ -225,6 +227,7 @@ impl<T: ShmData> Lease<T> {
         pi::notify(&q.h().data);
         Ok(())
     }
+    #[cfg(feature = "async")]
     pub(super) async fn publish_async(mut self, end: u64) -> Result<()> {
         loop {
             if now() >= end {
@@ -285,6 +288,7 @@ impl<T: ShmData> Loan<T> {
     pub fn commit_timeout(mut self, d: Duration) -> Result<()> {
         self.0.publish(Some(deadline(d)))
     }
+    #[cfg(feature = "async")]
     /// Publish the initialized slot asynchronously with a five-second timeout.
     pub async fn commit_async(self) -> Result<()> {
         self.0.publish_async(deadline(DEFAULT)).await

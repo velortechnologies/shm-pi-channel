@@ -118,6 +118,7 @@ fn worker() {
             assert_eq!(rx.recv().unwrap(), 123);
         }
         "send" => tx.send(1).unwrap(),
+        #[cfg(feature = "async")]
         "async-in" | "async-out" => {
             let (a, b) = unsafe { channel_async::bounded::<u64>(Mode::Open, &path, 7).unwrap() };
             tokio::runtime::Builder::new_current_thread()
@@ -151,6 +152,7 @@ fn worker() {
         _ => panic!(),
     }
 }
+#[cfg(feature = "async")]
 #[test]
 fn sync_to_async() {
     let p = Temp::new();
@@ -161,6 +163,7 @@ fn sync_to_async() {
     }
     done(c)
 }
+#[cfg(feature = "async")]
 #[test]
 fn async_to_sync() {
     let p = Temp::new();
@@ -256,6 +259,7 @@ fn mpmc() {
     ids.sort_unstable();
     assert!(ids.into_iter().eq(0..4000));
 }
+#[cfg(feature = "async")]
 #[test]
 fn async_both() {
     let p = Temp::new();
@@ -304,6 +308,7 @@ fn capacity_and_abi() {
         assert_eq!(rx.try_recv().unwrap(), i)
     }
 }
+#[cfg(feature = "async")]
 #[tokio::test]
 async fn cancel_both() {
     let p = Temp::new();
@@ -392,6 +397,7 @@ fn stalled_drop() {
         tx.send_timeout(i, SHORT).unwrap()
     }
 }
+#[cfg(feature = "async")]
 #[tokio::test]
 async fn async_slots() {
     let p = Temp::new();
@@ -447,6 +453,22 @@ fn concurrent_creators_share_one_queue() {
     assert_eq!(got, ids);
 }
 
+#[test]
+fn restart_preserves_pending_messages_sync() {
+    let p = Temp::new();
+    let first = p.start("restart");
+    let id = first.id();
+    done(first);
+    let ino = fs::metadata(&p.0).unwrap().ino();
+    let (_, rx) = unsafe { channel::bounded::<u64>(Mode::OpenOrCreate, &p.0, 7).unwrap() };
+    let second = p.start("restart");
+    let next = second.id();
+    done(second);
+    assert_eq!(ino, fs::metadata(&p.0).unwrap().ino());
+    assert_eq!(rx.recv().unwrap(), u64::from(id));
+    assert_eq!(rx.recv().unwrap(), u64::from(next));
+}
+#[cfg(feature = "async")]
 #[tokio::test]
 async fn restart_preserves_pending_messages() {
     let p = Temp::new();

@@ -6,7 +6,7 @@
 </h2>
 
 Experimental bounded MPMC FIFO for Rust processes on 64-bit Linux. Sync and
-Tokio endpoints share a tmpfs queue. A priority-inheritance (PI) futex protects
+optional Tokio endpoints share a tmpfs queue. A priority-inheritance (PI) futex protects
 queue metadata; zero-copy guards hold a slot, not the lock.
 
 ## Quick start
@@ -40,7 +40,12 @@ wins. Incompatible or damaged files are never reset automatically.
 There is no disconnect notification or automatic unlink. Remove the file
 only after all peers exit.
 
-Use `channel_async::bounded` for Tokio (time enabled). Endpoints are cloneable;
+The default build is synchronous and does not depend on Tokio. Enable the
+`async` feature for `channel_async::bounded` and `Loan::commit_async` (Tokio
+runtime with time enabled). Waiting uses Tokio's blocking pool for futex
+waits and its timer for deadlines.
+
+Endpoints are cloneable;
 send/receive default to 5 seconds. Use `*_timeout` or `try_*` for explicit
 deadlines or immediate attempts (contention can return `WouldBlock`).
 

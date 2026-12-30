@@ -5,7 +5,9 @@ mod pi;
 mod pool;
 pub use pool::{Borrowed, Loan};
 mod schema;
-use pi::{MS, now};
+#[cfg(any(test, feature = "async"))]
+use pi::MS;
+use pi::now;
 pub use schema::{__mix, ShmData};
 pub use shm_pi_derive::ShmData;
 use std::{
@@ -303,6 +305,7 @@ pub mod channel {
         }
     }
 }
+#[cfg(feature = "async")]
 /// Async endpoints for a Tokio runtime with time enabled.
 pub mod channel_async {
     use super::*;
